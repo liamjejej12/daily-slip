@@ -1,0 +1,37 @@
+name: Reset passphrase
+
+# One-time: moves the encrypted data from the old passphrase (SLIP_PASSWORD) to the
+# new one (SLIP_PASSWORD_NEW). A copy locked with the old one is kept in backup/.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-slip          # never runs at the same time as the daily job
+  cancel-in-progress: false
+
+jobs:
+  rekey:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SLIP_PASSWORD: ${{ secrets.SLIP_PASSWORD }}
+      SLIP_PASSWORD_NEW: ${{ secrets.SLIP_PASSWORD_NEW }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install --quiet requests python-dotenv flask cryptography
+      - name: Relock data with the new passphrase
+        run: python publish.py rekey
+      - name: Save
+        run: |
+          git config user.name "daily-slip-bot"
+          git config user.email "daily-slip-bot@users.noreply.github.com"
+          git add docs/data.enc backup/data-before-reset.enc
+          git commit -m "Reset passphrase"
+          git push

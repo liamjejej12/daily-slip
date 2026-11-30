@@ -32,7 +32,8 @@ jobs:
     env:
       TZ: America/New_York
       ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
-      SLIP_PASSWORD: ${{ secrets.SLIP_PASSWORD }}
+      # SLIP_PASSWORD_NEW is set by a passphrase reset (rekey.yml); otherwise the original secret
+      SLIP_PASSWORD: ${{ secrets.SLIP_PASSWORD_NEW || secrets.SLIP_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
 

@@ -10,6 +10,8 @@ browser.
   python3 publish.py decrypt            restore the data files from docs/data.enc
   python3 publish.py encrypt            write docs/data.enc and docs/index.html
   python3 publish.py encrypt --prompt   same, asking for the passphrase (first setup)
+  python3 publish.py rekey              move the data from SLIP_PASSWORD to SLIP_PASSWORD_NEW
+                                        (cloud only; a copy locked with the old one goes in backup/)
 
 The passphrase comes from the SLIP_PASSWORD environment variable (a GitHub secret)
 unless --prompt is given.
@@ -106,15 +108,15 @@ def fingerprint(files):
     return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 
 
-def encrypt():
-    pw = passphrase()
+def encrypt(pw=None, force=False):
+    pw = pw or passphrase()
     files = {}
     for name in FILES:
         try:
             files[name] = json.loads((ROOT / name).read_text())
         except (OSError, ValueError):
             pass
-    if BUNDLE.exists() and HASH_FILE.exists() and HASH_FILE.read_text() == fingerprint(files) and "--prompt" not in sys.argv:
+    if BUNDLE.exists() and HASH_FILE.exists() and HASH_FILE.read_text() == fingerprint(files) and "--prompt" not in sys.argv and not force:
         build_page()                       # nothing new: keep the old bundle so there's nothing to commit
         print("No data changes; bundle left as is.")
         return
@@ -134,13 +136,13 @@ def encrypt():
     print(f"Encrypted {len(files)} file(s) into docs/data.enc ({BUNDLE.stat().st_size // 1024} KB).")
 
 
-def decrypt():
+def decrypt(pw=None):
     if not BUNDLE.exists():
         print("No docs/data.enc yet; starting fresh.")
         return
     b = json.loads(BUNDLE.read_text())
     try:
-        data = AESGCM(derive(passphrase(), base64.b64decode(b["salt"]))).decrypt(
+        data = AESGCM(derive(pw or passphrase(), base64.b64decode(b["salt"]))).decrypt(
             base64.b64decode(b["iv"]), base64.b64decode(b["ct"]), None)
     except Exception:
         sys.exit("Couldn't decrypt docs/data.enc: the passphrase doesn't match.")
@@ -149,9 +151,27 @@ def decrypt():
         (ROOT / name).write_text(json.dumps(content))
     HASH_FILE.write_text(fingerprint(files))
     print("Restored data files from docs/data.enc.")
+    return files
+
+
+def rekey():
+    """One-time passphrase reset, run in the cloud: unlock with the old secret, relock with the new one."""
+    old, new = os.environ.get("SLIP_PASSWORD", ""), os.environ.get("SLIP_PASSWORD_NEW", "")
+    if not old or not new:
+        sys.exit("Both SLIP_PASSWORD and SLIP_PASSWORD_NEW must be set.")
+    if old == new:
+        sys.exit("The new passphrase is the same as the old one; nothing to do.")
+    backup = ROOT / "backup" / "data-before-reset.enc"
+    backup.parent.mkdir(exist_ok=True)
+    backup.write_text(BUNDLE.read_text())          # still locked with the old passphrase
+    files = decrypt(old)
+    encrypt(new, force=True)
+    if decrypt(new) != files:                      # prove the new lock opens before finishing
+        sys.exit("Check failed: the relocked data didn't match.")
+    print("Done: your data now opens with the new passphrase.")
 
 
 if __name__ == "__main__":
     os.chdir(ROOT)
     sys.path.insert(0, str(ROOT))
-    {"encrypt": encrypt, "decrypt": decrypt}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: sys.exit(__doc__))()
+    {"encrypt": encrypt, "decrypt": decrypt, "rekey": rekey}.get(sys.argv[1] if len(sys.argv) > 1 else "", lambda: sys.exit(__doc__))()
