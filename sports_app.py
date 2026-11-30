@@ -552,6 +552,54 @@ def prob_over(target, book_line, p_over, prop):
     return 1 - NormalDist(mu, sigma).cdf(target)
 
 
+ARB_SHOW_WITHIN = 0.02   # also list near-arbs: both sides cost at most 2% more than a sure thing
+ARB_SHOW_MAX    = 15
+
+
+def american_to_decimal(american):
+    a = float(american)
+    return 1 + (a / 100 if a > 0 else 100 / -a)
+
+
+def find_arbs(bought):
+    """Sportsbook-vs-sportsbook arbitrage in the prop odds the daily scan already bought (0 extra credits).
+    For each player, prop and line, take the best Over price and the best Under price across the books;
+    if 1/over + 1/under < 1, betting both sides in the right split profits whatever happens."""
+    best = {}
+    for sport, data, market_key, prop in bought:
+        game = f"{data.get('away_team', '?')} @ {data.get('home_team', '?')}"
+        for bm in data.get("bookmakers", []):
+            if bm["key"] == PP_BOOK or bm["key"] in DFS_COMPARE:
+                continue                                     # pick'em apps pay fixed multipliers, not odds
+            for mk in bm.get("markets", []):
+                if mk.get("key") != market_key:
+                    continue
+                for o in mk.get("outcomes", []):
+                    player, side, point, price = o.get("description"), o.get("name"), o.get("point"), o.get("price")
+                    if not player or point is None or price is None or side not in ("Over", "Under"):
+                        continue
+                    k = (sport, game, data.get("commence_time"), player, prop, float(point))
+                    dec = american_to_decimal(price)
+                    cur = best.setdefault(k, {})
+                    if side not in cur or dec > cur[side]["dec"]:
+                        cur[side] = {"book": bm["key"], "price": int(round(float(price))), "dec": dec}
+    out, checked = [], 0
+    for (sport, game, commence, player, prop, point), sides in best.items():
+        if "Over" not in sides or "Under" not in sides:
+            continue
+        checked += 1
+        o, u = sides["Over"], sides["Under"]
+        cost = 1 / o["dec"] + 1 / u["dec"]                   # stake needed per $1 guaranteed back
+        if cost > 1 + ARB_SHOW_WITHIN or o["book"] == u["book"]:
+            continue
+        out.append({"sport": sport, "game": game, "commence": commence, "player": player, "prop": prop, "line": point,
+                    "over": {"book": o["book"], "price": o["price"]}, "under": {"book": u["book"], "price": u["price"]},
+                    "profit": round(1 / cost - 1, 4),         # guaranteed return on the total staked (negative = near-arb)
+                    "over_share": round((1 / o["dec"]) / cost, 4)})
+    out.sort(key=lambda a: -a["profit"])
+    return {"checked": checked, "found": sum(a["profit"] > 0 for a in out), "list": out[:ARB_SHOW_MAX]}
+
+
 def lines_from_event(data, sport, prop_names):
     """Price every PrizePicks line against a weighted consensus of the books.
     Books hanging a different number (PrizePicks slow to move) are converted to the PrizePicks line."""
@@ -900,7 +948,7 @@ def scan_daily():
 
     # 3. Paid: one market per call. A market with no posted odds costs nothing,
     #    so the budget is checked against credits actually charged.
-    lines, pp_seen, spent, calls = [], False, 0, 0
+    lines, pp_seen, spent, calls, bought = [], False, 0, 0, []
     sports_with_lines, games_with_lines = set(), set()
     books = REF_BOOKS
     paid = load_odds_cache()
@@ -926,6 +974,7 @@ def scan_daily():
             books = FALLBACK_BOOKS          # 10 books cost extra after all: drop back to 2 for the rest
         if not data:
             continue
+        bought.append((sport, data, market_key, prop))
         got, has_pp = lines_from_event(data, sport, {market_key: prop})
         if got:
             sports_with_lines.add(sport)
@@ -1009,7 +1058,7 @@ def scan_daily():
         "games_scanned": len(games_with_lines), "lines_compared": len(lines),
         "pp_matched": pp_seen, "picks": picks, "locked": len(picks) >= 2,
         "board": board, "model": {"active": model["active"], "market_weight": model["market_weight"]},
-        "entry": entry, "books_used": len([b for b in books if b not in DFS_COMPARE]), "injured_skipped": sum(1 for c in candidates if c["injury"]),
+        "entry": entry, "arbs": find_arbs(bought), "books_used": len([b for b in books if b not in DFS_COMPARE]), "injured_skipped": sum(1 for c in candidates if c["injury"]),
     }
 
 
@@ -1068,6 +1117,10 @@ def archive_daily(d):
         day["board"] = [{**b, **{k: old_board.get(b["id"], {}).get(k) for k in ("result", "actual", "graded_at")}}
                         for b in d.get("board", [])]
         day["entry"] = d.get("entry")
+        a = d.get("arbs")
+        if a:                                  # keep only the counts: how often arbs show up
+            day["arbs"] = {"checked": a["checked"], "found": a["found"],
+                           "best": a["list"][0]["profit"] if a["list"] else None}
         h["days"][d["date"]] = day
         save_history(h)
 
@@ -2562,6 +2615,7 @@ PAGE = r'''<!doctype html>
         <button data-view="today"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Today</button>
         <button data-view="slip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h14v18l-3-2-2 2-2-2-2 2-2-2-3 2z"/><path d="M9 8h6M9 12h6"/></svg>Slip<span class="badge" id="slipBadge" hidden></span></button>
         <button data-view="news"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h13v14H6a2 2 0 0 1-2-2z"/><path d="M17 9h3v8a2 2 0 0 1-2 2"/><path d="M8 9h5M8 13h5"/></svg>News<span class="badge" id="newsBadge" hidden></span></button>
+        <button data-view="arbs"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h14l-3-3M20 16H6l3 3"/></svg>Arbs<span class="badge" id="arbsBadge" hidden></span></button>
         <button data-view="record"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l5 5L20 6"/></svg>Record</button>
         <button data-view="research"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>Research</button>
       </nav>
@@ -2574,6 +2628,7 @@ PAGE = r'''<!doctype html>
   <section class="view" id="view-today"></section>
   <section class="view" id="view-slip" hidden></section>
   <section class="view" id="view-news" hidden></section>
+  <section class="view" id="view-arbs" hidden></section>
   <section class="view" id="view-record" hidden></section>
   <section class="view" id="view-research" hidden>
     <h2 class="h2">Research a player</h2>
@@ -2775,7 +2830,9 @@ function renderHeader() {
   const n = state.slip.map(findPick).filter(Boolean).length;
   $('#slipBadge').hidden = !n; $('#slipBadge').textContent = n;
   $('#newsBadge').hidden = !state.alerts.length; $('#newsBadge').textContent = state.alerts.length;
-  ['today', 'slip', 'news', 'record', 'research'].forEach(v => { $('#view-' + v).hidden = state.view !== v; });
+  const arbsFound = ((state.daily && state.daily.arbs) || {}).found || 0;
+  $('#arbsBadge').hidden = !arbsFound; $('#arbsBadge').textContent = arbsFound;
+  ['today', 'slip', 'news', 'arbs', 'record', 'research'].forEach(v => { $('#view-' + v).hidden = state.view !== v; });
 }
 $('#view-record').addEventListener('click', e => {
   const t = e.target.closest('[data-rtab]');
@@ -2883,6 +2940,39 @@ function slipInjuryNotice() {
   return `<button class="card notice" data-goto="news" style="width:100%;text-align:left;border-color:rgba(240,113,120,.35)">
     <b class="neg">${hit.length === 1 ? `${esc(hit[0].player)} (in today's picks) was ruled out` : `${hit.length} of today's picks were ruled out`}</b>
     <span class="muted"> · see News ›</span></button>`;
+}
+const BOOK_NAMES = { pinnacle: 'Pinnacle', draftkings: 'DraftKings', fanduel: 'FanDuel', betmgm: 'BetMGM', williamhill_us: 'Caesars',
+  espnbet: 'ESPN BET', betrivers: 'BetRivers', fanatics: 'Fanatics' };
+function renderArbs() {
+  const el = $('#view-arbs'), d = state.daily, a = d && d.arbs;
+  const odds = v => (v > 0 ? '+' : '') + v;
+  const when = d && d.scanned_at ? new Date(d.scanned_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+  const past = ((state.history && state.history.days) || []).filter(x => x.arbs);
+  const seen = past.filter(x => x.arbs.found > 0);
+  const track = past.length ? `<p class="muted" style="font-size:12.5px;margin:0 0 14px">Arbs showed up in the scan on ${seen.length} of ${past.length} day${past.length === 1 ? '' : 's'} tracked${seen.length ? `, best +${(Math.max(...seen.map(x => x.arbs.best)) * 100).toFixed(1)}%` : ''}.</p>` : '';
+  let body;
+  if (!a) body = `<div class="card empty"><strong>No arb check yet today</strong>It runs with the daily scan at 11 AM, using the odds that scan already bought.</div>`;
+  else {
+    const cards = a.list.map(x => {
+      const stakeO = 100 * x.over_share, stakeU = 100 - stakeO, arb = x.profit > 0;
+      const t = x.commence ? new Date(x.commence).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : '';
+      return `<div class="card" style="padding:14px;margin-bottom:10px${arb ? ';border-color:rgba(74,222,128,.4)' : ''}">
+        <div style="display:flex;justify-content:space-between;gap:10px;align-items:baseline">
+          <div><b>${esc(x.player)}</b> <span class="muted">${esc(x.prop)} ${x.line}</span>
+            <div class="muted" style="font-size:12.5px">${esc(leagueLabel(x.sport))} · ${esc(x.game)}${t ? ' · ' + t : ''}</div></div>
+          <div style="text-align:right;white-space:nowrap"><b class="${arb ? 'pos' : 'faint'}">${arb ? '+' : ''}${(x.profit * 100).toFixed(2)}%</b>
+            <div class="muted" style="font-size:12px">${arb ? `+${money(x.profit * 100)} on $100` : 'near-arb'}</div></div>
+        </div>
+        <table style="margin-top:10px"><tbody>
+          <tr><td>Over ${x.line}</td><td>${esc(BOOK_NAMES[x.over.book] || x.over.book)}</td><td class="r">${odds(x.over.price)}</td><td class="r"><b>${money(stakeO)}</b></td></tr>
+          <tr><td>Under ${x.line}</td><td>${esc(BOOK_NAMES[x.under.book] || x.under.book)}</td><td class="r">${odds(x.under.price)}</td><td class="r"><b>${money(stakeU)}</b></td></tr>
+        </tbody></table></div>`;
+    }).join('');
+    body = (a.found ? '' : `<div class="card empty" style="margin-bottom:12px"><strong>No arbs in today's odds</strong>${a.checked} lines compared across the books${a.list.length ? '. Closest ones below.' : '.'}</div>`) + cards;
+  }
+  el.innerHTML = `<h2 class="h2">Arbs</h2>
+    <p class="sub">Two sportsbooks pricing the same line far enough apart that betting both sides wins either way. Found in the odds today's scan already bought (no extra credits)${when ? `, as of ${when}` : ''}. Arbs usually close within minutes: check both prices before betting. Stakes split $100 total. Sportsbooks often limit accounts that do this.</p>`
+    + track + body;
 }
 function renderNews() {
   const el = $('#view-news');
@@ -3592,6 +3682,7 @@ function render() {
   if (state.view === 'slip') renderSlipView();
   if (state.view === 'record') renderRecord();
   if (state.view === 'news') renderNews();
+  if (state.view === 'arbs') renderArbs();
   persist();
 }
 fillLeagues(); render(); loadDaily(false); loadHistory(); loadLive(); loadAlerts();
