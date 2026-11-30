@@ -16,7 +16,7 @@ logs from ESPN's free public stats (no key, no cost) and builds a scouting repor
 
 Daily Master Slip: once per day the app spends at most DAILY_CREDIT_BUDGET
 Odds API credits pricing PrizePicks lines against DraftKings/FanDuel, picks the
-5 best plays (75% de-vigged book odds + 25% ESPN hit rate), and saves them to
+5 best plays (de-vigged book odds of 54%+; see PICK_BY_MARKET), and saves them to
 today_best_pick.json. Every later visit that day loads the file: 0 credits.
 
 Run:  python3 sports_app.py                      (opens the dashboard)
@@ -417,16 +417,21 @@ DAILY_FILE          = APP_DIR / "today_best_pick.json"
 DAILY_CREDIT_BUDGET = 15     # hard cap per daily scan (476 credits ≈ a month of scans)
 SLATE_HOURS         = 30     # games starting within this window count as today's slate
 DAILY_PICKS         = 6      # picks shown; the suggested entry uses the best 2 to 6 of them
-MIN_ENTRY_EV        = 0.05   # sit the day out unless the best entry is estimated at +5% or better (Nov 13 review: it was overconfident)
-ENTRY_SHRINK        = 0.50   # entry choice trims each estimate halfway toward 50/50 (Nov 13: slips cashed 13% vs 28% predicted)
+MIN_ENTRY_EV        = 0.03   # sit the day out unless the best entry is estimated at +3% or better
+ENTRY_SHRINK        = 0.80   # entry choice trims the books' estimate 20% toward 50/50 to allow for error
 MAX_POWER_LEGS      = 3      # 4- to 6-pick Power pays big but almost never hits; Flex covers those sizes
 BOARD_ANALYZE_CAP   = 60     # lines per scan that get the ESPN check (all are graded later, for learning)
 MAX_PER_GAME        = 2
 # Nov 13 review (439 graded lines): history pushing a pick past the books' odds made it worse,
 # MORE hit 47% vs LESS 56%, and lines priced by only 2-3 books hit 45%.
-HIST_NUDGE          = 0.02   # player history can move the sportsbooks' estimate at most 2 points
-MORE_MIN_P          = 0.53   # a MORE pick needs a stronger estimate than a LESS pick to make the slip
-MIN_BOOKS           = 4      # slip picks need odds from at least this many sportsbooks
+HIST_NUDGE          = 0.02   # player history can move the sportsbooks' estimate at most 2 points (learning reports only)
+# Nov 30 review (1,302 graded lines): every adjustment to the books' odds (player history, learned
+# group tweaks, game context) made picks worse: 45% hits on the daily picks since Nov 13. Lines where
+# the books alone said 54%+ hit 56%. So picks now follow the books' de-vigged odds only; the
+# learning still runs and is shown on the Record tab, but no longer moves picks.
+PICK_BY_MARKET      = True
+MIN_PICK_P          = 0.54   # a line makes the slip only if the books give it 54%+ (5-pick Flex breaks even at ~54.2%)
+ENTRY_LEARN_SINCE   = "2026-11-30"   # slip-size caution learns only from days picked this way
 MAX_SCAN_CALLS      = 80     # cap on odds calls per scan (empty markets are free but still take time)
 SCAN_TIMES          = [(11, 0), (15, 0)]   # background scans; 3 PM only runs if 11 AM found too little
 SCHEDULE_LABEL      = "com.prizepicks.dailyscan"
@@ -1191,12 +1196,12 @@ def base_prob(c, w):
 
 def slip_ok(c):
     """Extra bar a line must clear to make the daily slip (all lines are still graded for learning)."""
-    if c["final_p"] < 0.5 or (c["side"] == "MORE" and c["final_p"] < MORE_MIN_P):
-        return False
-    return (c.get("n_books") or 0) >= MIN_BOOKS
+    return c["final_p"] >= MIN_PICK_P
 
 
 def apply_model(c, model):
+    if PICK_BY_MARKET:
+        return c["market_p"]
     p = base_prob(c, model["market_weight"])
     if model.get("active"):
         adj = model["bias"] + sum(model["segments"].get(k, 0) for k in segment_keys(c))
@@ -1239,7 +1244,9 @@ def learn_entries(h):
     predicted the slip would cash with how often it actually did. If slips cash less than predicted,
     entry choice gets more cautious (and less cautious if they cash more)."""
     sims, days = [], 0
-    for day in h["days"].values():
+    for dk, day in h["days"].items():
+        if dk < ENTRY_LEARN_SINCE:
+            continue                            # picked a different way; would teach the wrong caution
         legs = [p for p in day["picks"] if p.get("final_p") is not None]
         if len(legs) < 2 or any(not p.get("result") for p in legs):
             continue
@@ -2228,7 +2235,7 @@ def api_history():
 @app.get("/")
 def index():
     config = {
-        "budget": DAILY_CREDIT_BUDGET, "min_ev": MIN_ENTRY_EV, "shrink": ENTRY_SHRINK, "max_power_legs": MAX_POWER_LEGS,
+        "budget": DAILY_CREDIT_BUDGET, "min_ev": MIN_ENTRY_EV, "pick_by_market": PICK_BY_MARKET, "shrink": ENTRY_SHRINK, "max_power_legs": MAX_POWER_LEGS,
         "leagues": [{"key": s["key"], "label": s["label"], "group": s["group"], "props": list(s["props"])}
                     for s in SPORT_BY_KEY.values()],
     }
@@ -2949,7 +2956,7 @@ function renderToday() {
     + (leagues.length > 1 ? `<div class="chips" style="margin-bottom:10px">${['all'].concat(leagues).map(k =>
         `<button class="chip ${state.filter === k ? 'on' : ''}" data-filter="${k}">${k === 'all' ? 'All' : esc(leagueLabel(k))}</button>`).join('')}</div>` : '')
     + `<div class="picks">${shown.map(pickRow).join('')}</div>`
-    + `<p class="footnote">Est. win blends up to 9 sportsbooks with the player's hit rate on this line. Injured players are skipped. Estimates, not guarantees; check each line in PrizePicks before entering.</p>`;
+    + `<p class="footnote">Est. win is up to 9 sportsbooks' odds with the bookmaker's cut removed; the player's hit rate is shown for context. Injured players are skipped. Estimates, not guarantees; check each line in PrizePicks before entering.</p>`;
 }
 $('#view-today').addEventListener('click', e => {
   const rs = e.target.closest('[data-research]');
@@ -3316,10 +3323,11 @@ function learningPanel(m) {
       <table><tbody>${slipRows.join('')}</tbody></table></div>` : '';
   return `<details class="card fold learn"><summary><div><b>${summary}</b>
       ${m.active ? '' : `<div class="progress" style="width:180px"><span style="width:${Math.min(m.n / m.learn_min, 1) * 100}%"></span></div>`}</div><span class="chev">›</span></summary>
-    <div class="fold-body"><p class="muted" style="font-size:12.5px;margin:10px 14px 0">${m.active ? 'Adjustments are capped and shrink toward the default when evidence is thin.'
+    <div class="fold-body"><p class="muted" style="font-size:12.5px;margin:10px 14px 0">${CONFIG.pick_by_market ? 'Picks follow the sportsbooks\' odds only: on 1,300 graded lines these adjustments made picks worse, so they are tracked here but not applied.'
+      : m.active ? 'Adjustments are capped and shrink toward the default when evidence is thin.'
       : `The picker grades every line it scans, not just your picks. Until it has ${m.learn_min}, it keeps the default blend, because adjusting on fewer lines hurt about as often as it helped.`}</p>
     <div class="learn-grid">
-      <table><thead><tr><th>Adjustment</th><th class="r">Now</th><th></th></tr></thead>
+      <table><thead><tr><th>${CONFIG.pick_by_market ? 'Tracked (not applied)' : 'Adjustment'}</th><th class="r">Now</th><th></th></tr></thead>
         <tbody>${changes.join('') || `<tr><td colspan="3" class="faint">${m.active ? 'Nothing has strayed far enough to adjust.' : 'None yet.'}</td></tr>`}</tbody></table>
       <table><thead><tr><th>Estimated win</th><th class="r">Expected</th><th class="r">Actual</th><th class="r">Lines</th></tr></thead>
         <tbody>${calib || '<tr><td colspan="4" class="faint">No graded lines yet.</td></tr>'}</tbody></table>

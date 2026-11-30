@@ -464,6 +464,7 @@
   }
   const segmentKeys = c => [`sport:${c.sport}`, `prop:${c.sport}|${c.prop}|${c.side}`, `side:${c.side}`, `tier:${c.tier || 'none'}`];
   function applyModel(c, model) {
+    if (META.pick_by_market) return c.market_p;      // picks follow the books' odds only (as in sports_app.py)
     model = model || { market_weight: META.market_weight, active: false };
     const w = model.market_weight;
     // player history nudges the sportsbooks' estimate by at most META.hist_nudge (as in sports_app.py)
@@ -515,7 +516,7 @@
     const existing = {};
     for (const p of d.picks || []) existing[`${p.sport}|${p.player}|${p.prop}`] = p;
     const cold = new Set(((data.view || {}).areas || []).filter(a => a.cold).map(a => a.key));
-    const slipOk = b => b.final_p >= 0.5 && !(b.side === 'MORE' && b.final_p < META.more_min_p) && (b.n_books || 0) >= META.min_books;
+    const slipOk = b => b.final_p >= META.min_pick_p;
     const pool = d.board.filter(b => !b.injury && !b.pulled && slipOk(b)
         && !cold.has(`${b.sport}|${b.prop}|${b.side}`) && !cold.has(`${b.sport}|${b.prop}|*`))
       .sort((a, b) => b.final_p - a.final_p);

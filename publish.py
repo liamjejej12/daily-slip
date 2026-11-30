@@ -83,14 +83,14 @@ def page_meta():
         "offense_props": sorted(sa.OFFENSE_MATCHUP_PROPS), "pitcher_positions": sorted(sa.PITCHER_POSITIONS),
         "payouts": sa.PAYOUT_TABLES, "scan_times": sa.SCAN_TIMES,
         "ctx_defaults": sa.CTX_DEFAULTS, "ctx_cap": sa.CTX_CAP,
-        "hist_nudge": sa.HIST_NUDGE, "more_min_p": sa.MORE_MIN_P, "min_books": sa.MIN_BOOKS,
+        "hist_nudge": sa.HIST_NUDGE, "pick_by_market": sa.PICK_BY_MARKET, "min_pick_p": sa.MIN_PICK_P,
     }
 
 
 def build_page():
     """docs/index.html = the same page the Mac app serves, plus cloud.js, which stands in for the server."""
     import sports_app as sa
-    config = {"budget": sa.DAILY_CREDIT_BUDGET, "min_ev": sa.MIN_ENTRY_EV, "shrink": sa.ENTRY_SHRINK, "max_power_legs": sa.MAX_POWER_LEGS,
+    config = {"budget": sa.DAILY_CREDIT_BUDGET, "min_ev": sa.MIN_ENTRY_EV, "pick_by_market": sa.PICK_BY_MARKET, "shrink": sa.ENTRY_SHRINK, "max_power_legs": sa.MAX_POWER_LEGS,
               "leagues": [{"key": s["key"], "label": s["label"], "group": s["group"], "props": list(s["props"])}
                           for s in sa.SPORT_BY_KEY.values()]}
     page = sa.PAGE.replace("__CONFIG__", json.dumps(config))
